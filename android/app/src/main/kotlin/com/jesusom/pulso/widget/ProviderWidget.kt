@@ -5,18 +5,17 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
-import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.provideContent
-import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
@@ -27,16 +26,20 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.width
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.Text
 import com.jesusom.pulso.PulsoApplication
 import com.jesusom.pulso.R
 import com.jesusom.pulso.core.Provider
 import com.jesusom.pulso.core.ProviderStyle
+import com.jesusom.pulso.core.QuotaDisplay
 import com.jesusom.pulso.core.UsageSnapshot
 import com.jesusom.pulso.core.UsageWindow
 import com.jesusom.pulso.core.countdownText
 import com.jesusom.pulso.core.creditAmount
 import com.jesusom.pulso.core.dateAndTime
+import com.jesusom.pulso.core.isStale
 import com.jesusom.pulso.core.plainAmount
 import com.jesusom.pulso.core.shortTime
 import kotlinx.coroutines.CoroutineScope
@@ -44,57 +47,249 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.Instant
 
-/** One widget per provider; all three share this layout. */
-open class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
-    override val sizeMode = SizeMode.Responsive(
-        setOf(DpSize(110.dp, 110.dp), DpSize(250.dp, 110.dp), DpSize(250.dp, 250.dp))
-    )
+internal class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val services = (context.applicationContext as PulsoApplication).services
-        val snapshot = services.cache.load().firstOrNull { it.provider == provider }
-        val display = services.cache.quotaDisplay
-        provideContent { Content(snapshot, display, Instant.now()) }
+        provideContent {
+            val (snapshot, display, now) = rememberWidgetReading {
+                Triple(services.cache.load().firstOrNull { it.provider == provider }, services.cache.quotaDisplay, Instant.now())
+            }
+            Content(snapshot, display, now)
+        }
     }
 
     @Composable
-    private fun Content(snapshot: UsageSnapshot?, display: com.jesusom.pulso.core.QuotaDisplay, now: Instant) {
+    private fun Content(snapshot: UsageSnapshot?, display: QuotaDisplay, now: Instant) {
         val context = LocalContext.current
         val size = LocalSize.current
+        val fontScale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+        val layout = ProviderWidgetLayout.forSize(size, fontScale)
         val accent = ProviderStyle.widgetAccent(provider)
         val window = snapshot?.windows?.firstOrNull()
-        val renewalPending = snapshot?.windows?.any { it.resetsAt?.let { r -> r <= now } ?: false } ?: false
-        val stale = snapshot == null || renewalPending || now.epochSecond - snapshot.updatedAt.epochSecond > 300
+        val quota = ProviderWidgetQuota.from(window, display, now)
+        val renewalPending = quota.renewalPending
+        val stale = snapshot == null || isStale(snapshot, now)
 
-        val amount = when {
-            window == null || renewalPending -> "—"
-            else -> window.displayedPercent(display)?.let { "$it%" }
-                ?: window.used.takeIf { it.isFinite() && it >= 0 }?.let { plainAmount(it, 2) } ?: "—"
-        }
+        val amount = quota.percent?.let { "$it%" } ?: quota.amount?.let(::creditAmount) ?: "—"
         val detail = when {
-            window == null -> context.getString(R.string.s_abre_pulso_para_consultar)
             renewalPending -> context.getString(R.string.s_renovacion_pendiente)
+            window == null || amount == "—" -> context.getString(R.string.s_cuota_desconocida)
             else -> window.complementPercent(display)?.let {
                 context.getString(R.string.s_s, display.headlineNoun(context), it, display.complementNoun(context))
-            } ?: context.getString(R.string.s_consumidos_2, window.localizedTitle(context))
+            } ?: "${quota.mode.headlineNoun(context)} · ${window.localizedTitle(context)}"
         }
-        val wide = size.width >= 200.dp
-        val tall = size.height >= 200.dp
-
         Box(
-            modifier = openApp(context).fillMaxSize().background(cp(WidgetBackground)).cornerRadius(22.dp).padding(12.dp)
+            modifier = when (layout) {
+                ProviderWidgetLayout.SHORT -> widgetCard(context)
+                ProviderWidgetLayout.COMPACT -> widgetCard(context).padding(start = 12.dp, end = 12.dp, top = 9.dp, bottom = 12.dp)
+                else -> widgetCard(context).padding(14.dp)
+            },
         ) {
-            if (!wide) Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now)
-            else if (!tall) Row(modifier = GlanceModifier.fillMaxSize()) {
-                Box(GlanceModifier.defaultWeight()) { Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now) }
-                Spacer(GlanceModifier.width(12.dp))
-                Box(GlanceModifier.defaultWeight()) { Details(snapshot, window, display, accent, now, limit = 1) }
-            } else Column(modifier = GlanceModifier.fillMaxSize()) {
-                Box(GlanceModifier.fillMaxWidth().height(150.dp)) { Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now) }
-                Spacer(GlanceModifier.height(10.dp))
-                Details(snapshot, window, display, accent, now, limit = ((size.height.value - 190) / 56).toInt().coerceIn(1, 5))
+            when (layout) {
+                ProviderWidgetLayout.SHORT -> Short(snapshot, window, quota, amount, accent, stale, now)
+                ProviderWidgetLayout.COMPACT -> Compact(snapshot, window, quota, amount, accent, stale, now)
+                ProviderWidgetLayout.STANDARD -> Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now)
+                ProviderWidgetLayout.WIDE -> if (window == null) {
+                    Compact(snapshot, window, quota, amount, accent, stale, now)
+                } else {
+                    Row(modifier = GlanceModifier.fillMaxSize()) {
+                        Box(GlanceModifier.defaultWeight()) { Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now) }
+                        Spacer(GlanceModifier.width(12.dp))
+                        Box(GlanceModifier.defaultWeight()) { Details(snapshot, window, display, accent, now, limit = 1) }
+                    }
+                }
+                ProviderWidgetLayout.TALL -> Column(modifier = GlanceModifier.fillMaxSize()) {
+                    Box(GlanceModifier.fillMaxWidth().height(150.dp * fontScale)) {
+                        Primary(snapshot, window, amount, detail, accent, stale, renewalPending, now)
+                    }
+                    Spacer(GlanceModifier.height(10.dp))
+                    Details(snapshot, window, display, accent, now, limit = ((size.height.value / fontScale - 190) / 56).toInt().coerceIn(1, 5))
+                }
             }
         }
+    }
+
+    @Composable
+    private fun Short(
+        snapshot: UsageSnapshot?, window: UsageWindow?, quota: ProviderWidgetQuota,
+        amount: String, accent: Color, stale: Boolean, now: Instant,
+    ) {
+        val context = LocalContext.current
+        val size = LocalSize.current
+        val scale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+        val details = ShortWidgetDetails.forSize(size, scale)
+        val spaced = details == ShortWidgetDetails.SPACED
+        val inset = if (spaced) 14.dp else 11.dp
+        val bottom = when {
+            spaced -> 13.dp
+            size.height < 72.dp -> 6.dp
+            else -> 9.dp
+        }
+        val status = when {
+            quota.renewalPending -> context.getString(R.string.s_renovacion_pendiente)
+            amount == "—" -> context.getString(R.string.s_sin_datos)
+            else -> null
+        }
+        Column(
+            modifier = GlanceModifier.fillMaxSize().padding(
+                start = inset, end = inset, top = if (spaced) 8.dp else 5.dp, bottom = bottom,
+            ),
+        ) {
+            Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (size.width / scale >= 125.dp) {
+                    ProviderLogoImage(provider, accent, 12)
+                    Spacer(GlanceModifier.width(4.dp))
+                }
+                Text(provider.shortWidgetTitle, style = style(10f, accent, bold = true), maxLines = 1,
+                    modifier = GlanceModifier.defaultWeight())
+                RefreshButton(provider.raw, accent)
+            }
+            Box(modifier = GlanceModifier.fillMaxWidth().defaultWeight(), contentAlignment = Alignment.CenterStart) {
+                if (status != null) {
+                    Text(status, style = style(10f, if (quota.renewalPending) Warning else Secondary), maxLines = 1)
+                } else {
+                    Column(modifier = GlanceModifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val label = quota.mode.headlineNoun(context)
+                            Text(amount, style = style(if (amount.length > 6) 13f else 16f,
+                                if (stale) Warning else Color.White, bold = true), maxLines = 1)
+                            Spacer(GlanceModifier.width(if (spaced) 5.dp else 4.dp))
+                            Text(label, style = style(9f, Secondary), maxLines = 1)
+                        }
+                        if (details != ShortWidgetDetails.ESSENTIAL) {
+                            quota.percent?.let { QuotaBar(it, accent, stale, slim = true) }
+                            CreditLine(window, short = true, topGap = if (spaced) 3.dp else 0.dp)
+                            if (snapshot != null) {
+                                if (spaced) Spacer(GlanceModifier.height(4.dp))
+                                ShortReadingTime(snapshot, window, now, accent, stale)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ShortReadingTime(snapshot: UsageSnapshot, window: UsageWindow?, now: Instant, accent: Color, stale: Boolean) {
+        val context = LocalContext.current
+        val reset = window?.resetsAt?.takeIf { it > now }
+        if (reset == null) {
+            ReadingTime(snapshot, stale)
+        } else {
+            val countdown = countdownText(now, reset)
+            val resetLabel = "${context.getString(R.string.s_renueva_en)} $countdown"
+            val time = shortTime(context, snapshot.updatedAt)
+            val readingLabel = readingTimeLabel(context, time, stale)
+            Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (LocalSize.current.width / context.resources.configuration.fontScale >= 155.dp) resetLabel else "↻ $countdown",
+                    style = style(9f, accent), maxLines = 1,
+                    modifier = GlanceModifier.defaultWeight().semantics { contentDescription = resetLabel })
+                Spacer(GlanceModifier.width(3.dp))
+                Text(time, style = style(9f, if (stale) Warning else Secondary), maxLines = 1,
+                    modifier = GlanceModifier.semantics { contentDescription = readingLabel })
+            }
+        }
+    }
+
+    @Composable
+    private fun Compact(
+        snapshot: UsageSnapshot?, window: UsageWindow?, quota: ProviderWidgetQuota,
+        amount: String, accent: Color, stale: Boolean, now: Instant,
+    ) {
+        val context = LocalContext.current
+        val size = LocalSize.current
+        val scale = context.resources.configuration.fontScale.coerceAtLeast(1f)
+        val textWidth = size.width / scale
+        val textHeight = size.height / scale
+        val status = when {
+            quota.renewalPending -> context.getString(R.string.s_renovacion_pendiente)
+            amount == "—" -> context.getString(R.string.s_sin_datos)
+            else -> null
+        }
+        Column(modifier = GlanceModifier.fillMaxSize()) {
+            Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (textWidth >= 110.dp) {
+                    ProviderLogoImage(provider, accent)
+                    Spacer(GlanceModifier.width(4.dp))
+                }
+                Text(provider.shortWidgetTitle, style = style(11f, accent, bold = true), maxLines = 1,
+                    modifier = GlanceModifier.defaultWeight())
+                RefreshButton(provider.raw, accent)
+            }
+            Box(
+                modifier = GlanceModifier.fillMaxWidth().defaultWeight(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (status != null) {
+                    Text(status, style = style(12f, if (quota.renewalPending) Warning else Secondary), maxLines = 2)
+                } else {
+                    Column(modifier = GlanceModifier.fillMaxWidth()) {
+                        val fontSize = if (textWidth < 85.dp || textHeight < 75.dp || amount.length > 6) 16f else 27f
+                        Text(amount, style = style(fontSize, if (stale) Warning else Color.White, bold = true), maxLines = 1)
+                        Text(quota.mode.headlineNoun(context), style = style(10f, Secondary), maxLines = 1)
+                        if (textHeight >= 100.dp) {
+                            quota.percent?.let { QuotaBar(it, accent, stale) }
+                            Spacer(GlanceModifier.height(5.dp))
+                            if (textHeight >= 120.dp && textWidth >= 110.dp) {
+                                CreditLine(window, short = textWidth < 150.dp)
+                            }
+                            window?.resetsAt?.takeIf { it > now }?.let { reset ->
+                                val countdown = countdownText(now, reset)
+                                val prefix = if (textWidth >= 120.dp) context.getString(R.string.s_renueva_en) else "↻"
+                                Text("$prefix $countdown", style = style(10f, accent), maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            if (snapshot != null && textHeight >= 155.dp) ReadingTime(snapshot, stale)
+        }
+    }
+
+    @Composable
+    private fun QuotaBar(percent: Int, accent: Color, stale: Boolean, slim: Boolean = false) {
+        Spacer(GlanceModifier.height(if (slim) 2.dp else 5.dp))
+        LinearProgressIndicator(
+            progress = percent / 100f,
+            modifier = GlanceModifier.fillMaxWidth().height(if (slim) 3.dp else 4.dp),
+            color = cp(if (stale) Warning else accent),
+            backgroundColor = cp(accent.copy(alpha = 0.18f)),
+        )
+    }
+
+    @Composable
+    private fun CreditLine(window: UsageWindow?, short: Boolean, topGap: Dp = 0.dp) {
+        if (window?.id == "copilot_credits") {
+            val used = window.used.validQuotaAmount()?.let(::creditAmount)
+            val limit = window.limit.validQuotaAmount()?.let(::creditAmount)
+            if (used != null && limit != null) {
+                val context = LocalContext.current
+                val label = context.getString(R.string.s_usados_de_limite, used, limit)
+                val ratio = "$used / $limit"
+                val shortLabel = if (LocalSize.current.width / context.resources.configuration.fontScale >= 140.dp) {
+                    context.getString(R.string.s_consumidos_3, ratio)
+                } else ratio
+                if (topGap > 0.dp) Spacer(GlanceModifier.height(topGap))
+                Text(
+                    if (short) shortLabel else label,
+                    style = style(if (short) 9f else 10f, Secondary), maxLines = 1,
+                    modifier = if (short) GlanceModifier.semantics { contentDescription = label } else GlanceModifier,
+                )
+            }
+        }
+    }
+
+    private fun readingTimeLabel(context: Context, time: String, stale: Boolean): String =
+        "${context.getString(if (stale) R.string.s_sin_actualizar else R.string.s_actualizado)} $time"
+
+    @Composable
+    private fun ReadingTime(snapshot: UsageSnapshot, stale: Boolean) {
+        val context = LocalContext.current
+        Text(readingTimeLabel(context, shortTime(context, snapshot.updatedAt), stale),
+            style = style(10f, if (stale) Warning else Secondary), maxLines = 1)
     }
 
     @Composable
@@ -107,7 +302,7 @@ open class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
             Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ProviderLogoImage(provider, accent)
                 Spacer(GlanceModifier.width(4.dp))
-                Text(provider.title.uppercase(), style = style(11f, accent, bold = true), maxLines = 1,
+                Text(provider.shortWidgetTitle, style = style(11f, accent, bold = true), maxLines = 1,
                     modifier = GlanceModifier.defaultWeight())
                 RefreshButton(provider.raw, accent)
             }
@@ -130,11 +325,7 @@ open class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
             }
             Spacer(GlanceModifier.defaultWeight())
             if (snapshot != null) {
-                Text(
-                    (if (stale) context.getString(R.string.s_sin_actualizar) else context.getString(R.string.s_actualizado)) +
-                        " " + shortTime(context, snapshot.updatedAt),
-                    style = style(10f, if (stale) Warning else Secondary), maxLines = 1,
-                )
+                ReadingTime(snapshot, stale)
             } else {
                 Text(context.getString(R.string.s_sin_datos), style = style(11f, Secondary))
             }
@@ -143,17 +334,17 @@ open class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
 
     @Composable
     private fun Details(
-        snapshot: UsageSnapshot?, window: UsageWindow?, display: com.jesusom.pulso.core.QuotaDisplay,
+        snapshot: UsageSnapshot?, window: UsageWindow?, display: QuotaDisplay,
         accent: Color, now: Instant, limit: Int,
     ) {
         val context = LocalContext.current
         Column(modifier = GlanceModifier.fillMaxSize()) {
-            if (window != null && window.id == "copilot_credits") {
+            if (window != null && window.id == "copilot_credits" && window.resetsAt?.let { it <= now } != true) {
                 Text(context.getString(R.string.s_creditos_del_mes_2), style = style(10f, accent, bold = true))
-                Text(context.getString(R.string.s_consumidos_3, creditAmount(window.used)), style = style(11f, Color.White))
-                window.limit?.let { Text(context.getString(R.string.s_de_limite, creditAmount(it)), style = style(11f, Color.White)) }
-                window.remaining?.let { Text(context.getString(R.string.s_restantes, creditAmount(it)), style = style(11f, Color.White)) }
-                window.reportedRemainingPercent?.let {
+                window.used.validQuotaAmount()?.let { Text(context.getString(R.string.s_consumidos_3, creditAmount(it)), style = style(11f, Color.White)) }
+                window.limit.validQuotaAmount()?.let { Text(context.getString(R.string.s_de_limite, creditAmount(it)), style = style(11f, Color.White)) }
+                window.remaining.validQuotaAmount()?.let { Text(context.getString(R.string.s_restantes, creditAmount(it)), style = style(11f, Color.White)) }
+                window.reportedRemainingPercent?.takeIf { it in 0.0..100.0 }?.let {
                     Text(context.getString(R.string.s_disponible_3, plainAmount(it, 1)), style = style(10f, accent))
                 }
                 Spacer(GlanceModifier.height(6.dp))
@@ -176,26 +367,12 @@ open class ProviderWidget(private val provider: Provider) : GlanceAppWidget() {
                     }
                 }
             }
-            if (snapshot == null) {
-                Text(context.getString(R.string.s_conecta_tu_cuenta_y_consulta_la_cuota_en_pul), style = style(11f, Secondary))
-            } else if (snapshot.windows.size == 1 && window?.id != "copilot_credits") {
+            if (snapshot?.windows?.size == 1 && window?.id != "copilot_credits") {
                 Text(window?.localizedTitle(context) ?: context.getString(R.string.s_ultima_lectura), style = style(11f, Secondary))
             }
         }
     }
-
-    companion object {
-        fun of(provider: Provider): ProviderWidget = when (provider) {
-            Provider.CODEX -> CodexWidget()
-            Provider.COPILOT -> CopilotWidget()
-            Provider.CLAUDE -> ClaudeWidget()
-        }
-    }
 }
-
-class CodexWidget : ProviderWidget(Provider.CODEX)
-class CopilotWidget : ProviderWidget(Provider.COPILOT)
-class ClaudeWidget : ProviderWidget(Provider.CLAUDE)
 
 /** Refreshes from the providers when the system asks for an update, then redraws. */
 abstract class PulsoWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -220,8 +397,7 @@ abstract class PulsoWidgetReceiver : GlanceAppWidgetReceiver() {
     override fun onReceive(context: Context, intent: Intent) = super.onReceive(context, intent)
 }
 
-class CodexWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = CodexWidget() }
-class CopilotWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = CopilotWidget() }
-class ClaudeWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ClaudeWidget() }
+class CodexWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ProviderWidget(Provider.CODEX) }
+class CopilotWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ProviderWidget(Provider.COPILOT) }
+class ClaudeWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = ProviderWidget(Provider.CLAUDE) }
 class SummaryWidgetReceiver : PulsoWidgetReceiver() { override val glanceAppWidget: GlanceAppWidget = SummaryWidget() }
-

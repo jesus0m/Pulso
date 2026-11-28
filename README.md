@@ -118,12 +118,26 @@ The same dashboard, providers, widgets, reset alerts and display options for And
 8.0+ live in [`android/`](android/) (Kotlin, Jetpack Compose, Glance widgets, WorkManager).
 Credentials are kept encrypted with the Android Keystore.
 
+Home-screen widgets use a solid black card with a subtle shadow and pick up new
+readings from the app without being re-added.
+Compact provider widgets show whether the quota is used or available and, when
+space and provider data allow, the credit limit, time until reset, and last reading.
+You can resize a provider widget to a single row on Android launchers whose grid
+allows it. The shorter layout puts the quota and its label side by side and
+condenses the credits and timestamps. When the grid and text size permit,
+it gives the credit line and the timestamp footer more space.
+
 **Install:** download the APK from the [latest release](https://github.com/jesus0m/Pulso/releases/latest)
 and allow "install unknown apps" for your browser. Builds are signed, but not distributed
 through Google Play. Prereleases (from `develop`) are marked as such on the releases page.
 
 Differences from iOS: the Live Activity is an ongoing notification, and Android limits
 background refresh to every 15 minutes at best. There is no Wear OS companion yet.
+
+For local development in Android Studio (including on Windows), open the `android`
+directory, sync Gradle with JDK 17 or newer, and install Android SDK Platform 36.
+In Device Manager, create or select a phone emulator, then select **Pulso Android**
+and press **Run** or **Debug**. The iOS simulator requires macOS and Xcode.
 
 <div align="center">
 <img src="docs/screenshots/android-framed-en.png" alt="Pulso on Android" width="300">
