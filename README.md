@@ -92,7 +92,9 @@ generator when changing target membership or build configuration.
 ### Development and tests
 
 GitHub Actions runs the unit tests and the Release demo-exclusion regression
-on the official `xcode-27` macOS runner with Xcode 27.2. Simulator signing stays
+on the official `xcode-27` macOS runner with Xcode 27.2. The workflow runs them
+on whichever iPhone simulator runtime that image reports as available instead
+of pinning a runtime version. Simulator signing stays
 enabled; no Apple account, device credentials, or App Store upload is required.
 
 Debug builds include sample data for UI development and screenshots.
