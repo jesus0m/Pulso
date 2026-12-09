@@ -34,6 +34,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Use the image's Java 21 for Gradle
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+
       - name: Read the version and stop if it is already released
         id: version
         run: |

@@ -31,12 +31,40 @@ jobs:
           xcodebuild -version
           python3 scripts/generate_project.py
 
+      # The image ships several iOS runtimes and they are updated independently of Xcode, so a
+      # pinned version or `OS=latest` can name a runtime that is missing or unusable. Pick a
+      # device whose runtime the runner reports as available instead.
+      - name: Choose an installed iPhone simulator
+        run: |
+          xcrun simctl list runtimes
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/simulators.json"
+          python3 - "$RUNNER_TEMP/simulators.json" <<'PY' >> "$GITHUB_ENV"
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as handle:
+              runtimes = json.load(handle).get("devices", {})
+
+          available = [
+              (runtime, device)
+              for runtime, devices in runtimes.items()
+              for device in devices
+              if device.get("isAvailable") and device.get("name", "").startswith("iPhone")
+          ]
+          preferred = [entry for entry in available if entry[1]["name"] == "iPhone 18 Pro"]
+          chosen = (preferred or available or [None])[0]
+          if chosen is None:
+              raise SystemExit("No available iPhone simulator runtime on this runner.")
+          print(f"Using {chosen[1]['name']} on {chosen[0]} ({chosen[1]['udid']})", file=sys.stderr)
+          print(f"IOS_SIMULATOR_ID={chosen[1]['udid']}")
+          PY
+
       - name: Run unit tests
         run: |
           xcodebuild \
             -project Pulso.xcodeproj -scheme Pulso \
             -configuration Debug \
-            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
             -testLanguage es -testRegion ES \
             -derivedDataPath "$RUNNER_TEMP/PulsoDerivedData" \
             -parallel-testing-enabled NO \
@@ -49,7 +77,7 @@ jobs:
           xcodebuild \
             -project Pulso.xcodeproj -scheme Pulso \
             -configuration Release \
-            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=latest' \
+            -destination "platform=iOS Simulator,id=$IOS_SIMULATOR_ID" \
             -testLanguage es -testRegion ES \
             -derivedDataPath "$RUNNER_TEMP/PulsoDerivedData" \
             -parallel-testing-enabled NO \

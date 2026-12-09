@@ -15,9 +15,12 @@ import androidx.glance.action.clickable
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.background
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
@@ -30,7 +33,6 @@ import com.jesusom.pulso.R
 import com.jesusom.pulso.core.Provider
 import kotlinx.coroutines.CancellationException
 
-internal val WidgetBackground = Color(0.035f, 0.045f, 0.05f)
 internal val Secondary = Color(0.62f, 0.64f, 0.66f)
 internal val Warning = Color(1f, 0.62f, 0.04f)
 
@@ -40,7 +42,10 @@ internal fun style(size: Float, color: Color, bold: Boolean = false) =
     TextStyle(color = cp(color), fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal)
 
 /** Opening Pulso is the only navigation a widget offers, as with pulso://dashboard on iOS. */
-internal fun openApp(context: Context) = GlanceModifier.clickable(actionStartActivity(android.content.Intent(context, MainActivity::class.java)))
+internal fun widgetCard(context: Context) = GlanceModifier
+    .fillMaxSize()
+    .background(ImageProvider(R.drawable.bg_widget_card), ContentScale.FillBounds)
+    .clickable(actionStartActivity(android.content.Intent(context, MainActivity::class.java)))
 
 internal fun logoRes(provider: Provider) = when (provider) {
     Provider.CODEX -> R.drawable.ic_codex
@@ -48,10 +53,13 @@ internal fun logoRes(provider: Provider) = when (provider) {
     Provider.CLAUDE -> R.drawable.logo_claude
 }
 
+internal val Provider.shortWidgetTitle: String
+    get() = if (this == Provider.COPILOT) "Copilot" else title
+
 @Composable
-internal fun ProviderLogoImage(provider: Provider, accent: Color, size: Int = 14) {
+internal fun ProviderLogoImage(provider: Provider, accent: Color, size: Int = 14, description: String? = null) {
     Image(
-        ImageProvider(logoRes(provider)), contentDescription = null,
+        ImageProvider(logoRes(provider)), contentDescription = description,
         modifier = GlanceModifier.size(size.dp), colorFilter = ColorFilter.tint(cp(accent)),
     )
 }
@@ -103,4 +111,3 @@ class RefreshQuotaAction : ActionCallback {
         val TARGET = ActionParameters.Key<String>("target")
     }
 }
-

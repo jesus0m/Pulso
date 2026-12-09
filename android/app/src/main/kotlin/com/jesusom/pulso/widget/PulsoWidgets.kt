@@ -1,14 +1,17 @@
 package com.jesusom.pulso.widget
 
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
-import androidx.glance.appwidget.updateAll
+import android.util.Log
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.jesusom.pulso.PulsoApplication
-import com.jesusom.pulso.core.Provider
 import com.jesusom.pulso.core.QuotaTimeline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,8 +30,26 @@ object PulsoWidgets {
     }
 
     suspend fun updateNow(context: Context) {
-        SummaryWidget().updateAll(context)
-        for (provider in Provider.entries) ProviderWidget.of(provider).updateAll(context)
+        val manager = AppWidgetManager.getInstance(context)
+        val glance = GlanceAppWidgetManager(context)
+        val receivers = listOf(SummaryWidgetReceiver(), CodexWidgetReceiver(), CopilotWidgetReceiver(), ClaudeWidgetReceiver())
+        // Glance's updateAll keys off the widget class, which R8 can merge across providers.
+        for (receiver in receivers) {
+            val component = ComponentName(context, receiver.javaClass)
+            for (id in manager.getAppWidgetIds(component)) {
+                val glanceId = try {
+                    glance.getGlanceIdBy(id)
+                } catch (_: IllegalArgumentException) {
+                    Log.d("PulsoWidgets", "Widget $id was removed before its redraw")
+                    continue
+                }
+                // Glance can reuse a live composition instead of calling provideGlance again.
+                updateAppWidgetState(context, glanceId) {
+                    it[widgetReadingRevision] = (it[widgetReadingRevision] ?: 0L) + 1
+                }
+                receiver.glanceAppWidget.update(context, glanceId)
+            }
+        }
         scheduleNextTransition(context)
     }
 

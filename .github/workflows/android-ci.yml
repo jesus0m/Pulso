@@ -18,7 +18,8 @@ concurrency:
 
 jobs:
   test:
-    # The GitHub-hosted Ubuntu image ships JDK 17 and the Android SDK; no third-party actions are needed.
+    # The GitHub-hosted Ubuntu image ships JDK 17 and 21 plus the Android SDK. Gradle 8.14.3
+    # cannot run on the image's default Java 25, so the next step pins the bundled JDK 21.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,6 +27,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
+      - name: Use the image's Java 21 for Gradle
+        run: echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
 
       - name: Android strings are in sync with the iOS catalog
         run: |
